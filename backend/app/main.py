@@ -1,12 +1,14 @@
 import httpx
-import base64
-from urllib.parse import quote
-from fastapi import FastAPI,HTTPException
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from app.services.github_service import GitHubService
+from app.analyzers.codebase_analyzer import CodebaseAnalyzer
+
 
 app = FastAPI(title="RepoMind API")
 
-# Allow requests from our React frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -15,11 +17,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# now i will write a fun to parse the github url and i will extract the owner and the repo
-#advanced url parser for github urls that can handle different formats
-from urllib.parse import urlparse
+github_service = GitHubService()
+
 
 def parse_github_url(url: str):
+
     url = url.strip()
 
     parsed_url = urlparse(url)
@@ -48,29 +50,93 @@ def parse_github_url(url: str):
         "repo": repo
     }
 
+def handle_github_error(error: Exception):
+
+    if isinstance(error, httpx.HTTPStatusError):
+
+        status = error.response.status_code
+
+        if status == 404:
+            raise HTTPException(
+                status_code=404,
+                detail="Repository or requested resource not found"
+            )
+
+        if status == 403:
+            raise HTTPException(
+                status_code=403,
+                detail="GitHub API rate limit exceeded or access denied"
+            )
+
+        raise HTTPException(
+            status_code=502,
+            detail="GitHub API request failed"
+        )
+
+    if isinstance(error, httpx.TimeoutException):
+        raise HTTPException(
+            status_code=504,
+            detail="GitHub API request timed out"
+        )
+
+    if isinstance(error, httpx.RequestError):
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to connect to GitHub"
+        )
+
+    if isinstance(error, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    raise HTTPException(
+        status_code=500,
+        detail="Internal server error"
+    )
+
 
 @app.get("/")
 def home():
-    return {"message": "RepoMind API is running"}
+
+    return {
+        "message": "RepoMind API is running"
+    }
+
 
 @app.get("/health")
 def health():
-    return {"status": "healthy"}
+
+    return {
+        "status": "healthy"
+    }
+
 
 @app.get("/hello")
 def hello():
-    return {"message": "Hello from RepoMind API!"}
+
+    return {
+        "message": "Hello from RepoMind API!"
+    }
+
 
 @app.get("/users/{user_id}")
 def get_user(user_id: int):
-    return {"user_id": user_id, "message": "User Found"}
+
+    return {
+        "user_id": user_id,
+        "message": "User Found"
+    }
+
 
 @app.get("/search")
 def search(keyword: str):
-    return {"keyword": keyword, "message": "Search request received"}
 
-
-#use github public api to get the repo info and return it as json
+    return {
+        "keyword": keyword,
+        "message": "Search request received"
+    }
 
 @app.get("/repo_info")
 async def repo_info(url: str):
@@ -83,54 +149,38 @@ async def repo_info(url: str):
             detail="Invalid GitHub repository URL"
         )
 
-    owner=result["owner"]
-    repo=result["repo"]
+    owner = result["owner"]
+    repo = result["repo"]
 
-    github_url=f"https://api.github.com/repos/{owner}/{repo}"
+    try:
 
-    async with httpx.AsyncClient(timeout=15) as client:
-
-        response = await client.get(github_url)
-
-    if response.status_code==404:
-        raise HTTPException(
-            status_code=404,
-            detail="Repository not found"
+        data = await github_service.get_repository(
+            owner,
+            repo
         )
 
-    if response.status_code == 403:
-        raise HTTPException(
-            status_code=403,
-            detail="GitHub API rate limit exceeded or access denied"
-        )
-
-    if response.status_code != 200:
-        raise HTTPException(
-            status_code=502,
-            detail="GitHub API request failed"
-        )
-
-    data = response.json()
+    except (httpx.HTTPError, ValueError) as error:
+        handle_github_error(error)
 
     return {
-    "name": data["name"],
-    "full_name": data["full_name"],
-    "description": data.get("description") or "No description provided",
-    "html_url": data["html_url"],
-    "stars": data["stargazers_count"],
-    "forks": data["forks_count"],
-    "language": data.get("language") or "Unknown",
-    "default_branch": data["default_branch"],
-    "created_at": data["created_at"],
-    "updated_at": data["updated_at"]
-}
+        "name": data["name"],
+        "full_name": data["full_name"],
+        "description": data.get("description") or "No description provided",
+        "html_url": data["html_url"],
+        "stars": data["stargazers_count"],
+        "forks": data["forks_count"],
+        "language": data.get("language") or "Unknown",
+        "default_branch": data["default_branch"],
+        "created_at": data["created_at"],
+        "updated_at": data["updated_at"]
+    }
 
 
 @app.get("/repo_tree")
 async def repo_tree(url: str):
 
-    # Step 1: Extract owner and repo from GitHub URL
     result = parse_github_url(url)
+
 
     if result is None:
         raise HTTPException(
@@ -141,130 +191,21 @@ async def repo_tree(url: str):
     owner = result["owner"]
     repo = result["repo"]
 
-    # Step 2: Fetch repository metadata to get default branch
-    repo_api_url = f"https://api.github.com/repos/{owner}/{repo}"
-
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
 
-            repo_response = await client.get(repo_api_url)
-
-            if repo_response.status_code == 404:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Repository not found"
-                )
-
-            if repo_response.status_code == 403:
-                raise HTTPException(
-                    status_code=403,
-                    detail="GitHub API rate limit exceeded or access denied"
-                )
-
-            if repo_response.status_code != 200:
-                raise HTTPException(
-                    status_code=502,
-                    detail="GitHub API request failed"
-                )
-
-            repo_data = repo_response.json()
-
-            # Get the default branch
-            branch = repo_data["default_branch"]
-
-            # Step 3: Construct Git Trees API URL
-            tree_url = f"https://api.github.com/repos/{owner}/{repo}/git/trees/{branch}?recursive=1"
-
-            # Step 4: Fetch the complete repository tree
-            tree_response = await client.get(tree_url)
-
-            if tree_response.status_code == 404:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Repository tree or branch not found"
-                )
-
-            if tree_response.status_code == 403:
-                raise HTTPException(
-                    status_code=403,
-                    detail="GitHub API rate limit exceeded or access denied"
-                )
-
-            if tree_response.status_code != 200:
-                raise HTTPException(
-                    status_code=502,
-                    detail="Unable to fetch repository tree"
-                )
-
-            # Step 5: Convert JSON response into Python dictionary
-            tree_data = tree_response.json()
-
-            # Step 6: Extract files and folders
-            tree = tree_data["tree"]
-            
-            source_extensions = (
-                ".py", ".js", ".jsx", ".ts", ".tsx",
-                ".java", ".cpp", ".c", ".h", ".hpp",
-                ".go", ".rs", ".php", ".rb"
-            )
-            
-            ignored_dirs = {
-                "node_modules",
-                "venv",
-                "__pycache__",
-                ".git",
-                "dist",
-                "build"
-            }
-
-            source_files = []
-            
-            for item in tree:
-            
-                if item["type"] != "blob":
-                    continue
-            
-                path = item["path"]
-            
-                if not path.endswith(source_extensions):
-                    continue
-            
-                parts = path.split("/")
-            
-                if any(folder in ignored_dirs for folder in parts[:-1]):
-                    continue
-            
-                source_files.append(path)
-        
-            
-            return {
-                "repository": repo_data["full_name"],
-                "branch": branch,
-                "total_items": len(tree),
-                "total_source_files": len(source_files),
-                "truncated": tree_data["truncated"],
-                "source_files": source_files,
-                "tree": tree
-            }
-
-    except httpx.TimeoutException:
-        raise HTTPException(
-            status_code=504,
-            detail="GitHub API request timed out"
+        tree_data = await github_service.get_source_files(
+            owner,
+            repo
         )
 
-    except httpx.RequestError:
-        raise HTTPException(
-            status_code=502,
-            detail="Unable to connect to GitHub"
-        )
+        return tree_data
 
-    # a new endpoint to get the content of a file in a github repo using the github api
+    except (httpx.HTTPError, ValueError) as error:
+        handle_github_error(error)
 
 @app.get("/repo_file")
 async def repo_file(url: str, path: str):
 
-    # Step 1:Extract owner and repo
     result = parse_github_url(url)
 
     if result is None:
@@ -276,72 +217,61 @@ async def repo_file(url: str, path: str):
     owner = result["owner"]
     repo = result["repo"]
 
-    # Step 2: Fetch repository metadata
-    repo_api_url = f"https://api.github.com/repos/{owner}/{repo}"
+    try:
+        file_data = await github_service.get_file_content(
+            owner,
+            repo,
+            path
+        )
+        return file_data
+    except (httpx.HTTPError, ValueError) as error:
+        handle_github_error(error)
+
+@app.get("/analyze_repo")
+async def analyze_repo(url: str):
+
+    result =parse_github_url(url)
+
+    if result is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid GitHub repository URL"
+        )
+
+    owner=result["owner"]
+    repo=result["repo"]
 
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
 
-            repo_response = await client.get(repo_api_url)
+        source_data=await github_service.get_source_files(owner, repo)
 
-            if repo_response.status_code == 404:
-                raise HTTPException(404, "Repository not found")
+        python_files=[
+            path for path in source_data["source_files"]
+            if path.endswith(".py")
+        ]
 
-            if repo_response.status_code == 403:
-                raise HTTPException(403, "GitHub API rate limit exceeded or access denied")
+        files = {}
 
-            if repo_response.status_code != 200:
-                raise HTTPException(502, "GitHub API request failed")
+        for path in python_files:
+            try:
+                file_data = await github_service.get_file_content(
+                    owner, repo, path
+                )
+            except ValueError:
+                # Skip files that can't be decoded instead of failing the whole request
+                continue
 
-            repo_data = repo_response.json()
+            files[path] = file_data["content"]
+        analyzer = CodebaseAnalyzer(files)
+        analysis = analyzer.analyze()
 
-            branch = repo_data["default_branch"]
+        return {
+            "repository": source_data["repository"],
+            "branch": source_data["branch"],
+            "total_source_files": source_data["total_source_files"],
+            "total_python_files": len(python_files),
+            "analysis": analysis
+        }
 
-            # Step 3:Construct Contents API URL
-            encoded_path = quote(path, safe="/")
-            encoded_branch = quote(branch, safe="")
-
-            file_url = (
-                f"https://api.github.com/repos/{owner}/{repo}"
-                f"/contents/{encoded_path}?ref={encoded_branch}"
-            )
-
-            # Step 4: Fetch file information
-            file_response = await client.get(file_url)
-
-            if file_response.status_code == 404:
-                raise HTTPException(404, "File not found")
-
-            if file_response.status_code == 403:
-                raise HTTPException(403, "GitHub API rate limit exceeded or access denied")
-
-            if file_response.status_code != 200:
-                raise HTTPException(502, "Unable to fetch file")
-
-            file_data = file_response.json()
-
-            if file_data.get("type") != "file":
-                raise HTTPException(400, "The requested path is not a file")
-
-            if file_data.get("encoding") != "base64" or not file_data.get("content"):
-                raise HTTPException(413, "File content unavailable through this API response")
-
-            # Step 5: Decode Base64 content
-            content = base64.b64decode(file_data["content"]).decode("utf-8")
-
-            return {
-                "repository": repo_data["full_name"],
-                "file_name": file_data["name"],
-                "path": file_data["path"],
-                "content": content
-            }
-
-    except httpx.TimeoutException:
-        raise HTTPException(504, "GitHub API request timed out")
-
-    except httpx.RequestError:
-        raise HTTPException(502, "Unable to connect to GitHub")
-
-    except UnicodeDecodeError:
-        raise HTTPException(415, "File is not valid UTF-8 text")
-
+    except (httpx.HTTPError, ValueError) as error:
+        handle_github_error(error)

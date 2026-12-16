@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { useBackendHealth } from "../../hooks/useBackendHealth";
 import { Badge } from "../ui/Badge";
+import logo from "../../assets/repomind-logo.jpeg";
 import "./layout.css";
 
 const STATUS_MAP = {
@@ -17,7 +18,11 @@ export function Navbar() {
     <header className="navbar">
       <div className="container navbar__inner">
         <Link to="/" className="navbar__brand">
-          RepoMind.
+          <img
+            src={logo}
+            alt="RepoMind"
+            className="navbar__logo"
+          />
         </Link>
 
         <div className="navbar__right">

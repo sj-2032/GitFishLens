@@ -29,6 +29,7 @@ class RepositoryAnalyzer:
                 }
             ]
 
+
             relative_path = os.path.relpath(
                 root, self.repo_path
             )
