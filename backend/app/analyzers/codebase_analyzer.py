@@ -1,4 +1,6 @@
+
 from .code_analyzer import CodeAnalyzer
+from .code_chunker import CodeChunker
 
 
 class CodebaseAnalyzer:
@@ -10,6 +12,7 @@ class CodebaseAnalyzer:
 
         results = []
         errors = []
+        all_chunks = []
 
         for file_path, code in self.files.items():
 
@@ -19,6 +22,12 @@ class CodebaseAnalyzer:
 
             try:
                 analyzer = CodeAnalyzer(code)
+
+                #Generate chunks for this file
+                chunker = CodeChunker(code, file_path)
+                chunks = chunker.get_chunks()
+
+                all_chunks.extend(chunks)
 
                 file_result = {
                     "file_path": file_path,
@@ -41,6 +50,8 @@ class CodebaseAnalyzer:
         return {
             "total_files_analyzed": len(results),
             "total_errors": len(errors),
+            "total_chunks": len(all_chunks),
             "files": results,
+            "chunks": all_chunks,
             "errors": errors
         }
